@@ -1035,56 +1035,147 @@ Possible Solutions:
   };
 
   const handleUpdateUser = async (userId, updatedFields) => {
-    if (isSupabaseConfigured) {
+    const dbPayload = {};
+    if (updatedFields.name !== undefined) dbPayload.name = updatedFields.name;
+    if (updatedFields.email !== undefined) dbPayload.email = updatedFields.email;
+    if (updatedFields.avatar !== undefined) dbPayload.avatar = updatedFields.avatar;
+    if (updatedFields.password !== undefined) dbPayload.password = updatedFields.password;
+    if (updatedFields.is_first_login !== undefined) dbPayload.is_first_login = updatedFields.is_first_login;
+    if (updatedFields.department !== undefined) dbPayload.department = updatedFields.department;
+    if (updatedFields.level !== undefined) dbPayload.level = updatedFields.level;
+
+    if (isSupabaseConfigured && Object.keys(dbPayload).length > 0) {
       const { error } = await supabase
         .from('users')
-        .update({
-          name: updatedFields.name,
-          email: updatedFields.email,
-          password: updatedFields.password,
-          is_first_login: updatedFields.is_first_login !== undefined ? updatedFields.is_first_login : false
-        })
+        .update(dbPayload)
         .eq('id', userId);
       if (error) {
         alert("Supabase Update User Error: " + error.message);
         return false;
       }
     }
-    setUsers(users.map(u => u.id === userId ? { ...u, ...updatedFields } : u));
-    triggerToast(`User details updated successfully!`);
+    setUsers(prev => prev.map(u => u.id === userId ? { ...u, ...updatedFields } : u));
+    triggerToast(`Student details updated successfully!`);
     return true;
   };
 
-  const handleImportStudents = async (newStudents, targetCourseId) => {
-    const newEnrollments = newStudents.map(student => ({
-      id: `enroll_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
-      student_id: student.id,
-      studentId: student.id,
+  const handleImportStudents = async (newStudents, targetCourseId, existingStudentIdsToEnroll = []) => {
+    const alreadyEnrolledIds = new Set(
+      enrollments
+        .filter(e => (e.course_id === targetCourseId || e.courseId === targetCourseId))
+        .map(e => e.student_id || e.studentId)
+    );
+
+    const studentIdsToEnroll = [
+      ...newStudents.map(s => s.id),
+      ...existingStudentIdsToEnroll
+    ].filter((id, idx, arr) => id && arr.indexOf(id) === idx && !alreadyEnrolledIds.has(id));
+
+    const nowIso = new Date().toISOString();
+    const newEnrollments = studentIdsToEnroll.map(studentId => ({
+      id: `enroll_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
+      student_id: studentId,
+      studentId: studentId,
       course_id: targetCourseId,
       courseId: targetCourseId,
-      enrolled_at: new Date().toISOString(),
-      enrolledAt: new Date().toISOString()
+      enrolled_at: nowIso,
+      enrolledAt: nowIso
     }));
 
     if (isSupabaseConfigured) {
-      const { error: usersError } = await supabase.from('users').insert(newStudents);
-      if (usersError) {
-        throw new Error(usersError.message);
+      if (newStudents.length > 0) {
+        const { error: usersError } = await supabase.from('users').insert(newStudents);
+        if (usersError) {
+          throw new Error(usersError.message);
+        }
       }
       
-      const { error: enrollError } = await supabase.from('enrollments').insert(newEnrollments.map(e => ({
-        id: e.id,
-        student_id: e.student_id,
-        course_id: e.course_id
-      })));
-      if (enrollError) {
-        console.error("Enrollment insert warning:", enrollError.message);
+      if (newEnrollments.length > 0) {
+        const { error: enrollError } = await supabase.from('enrollments').insert(newEnrollments.map(e => ({
+          id: e.id,
+          student_id: e.student_id,
+          course_id: e.course_id
+        })));
+        if (enrollError) {
+          console.error("Enrollment insert warning:", enrollError.message);
+        }
       }
     }
     
-    setUsers([...users, ...newStudents]);
-    setEnrollments([...enrollments, ...newEnrollments]);
-    triggerToast(`Imported ${newStudents.length} students and enrolled them successfully!`);
+    if (newStudents.length > 0) {
+      setUsers(prev => [...prev, ...newStudents]);
+    }
+    if (newEnrollments.length > 0) {
+      setEnrollments(prev => [...prev, ...newEnrollments]);
+    }
+    triggerToast(`Registered ${newStudents.length} new student(s) and enrolled ${newEnrollments.length} student(s) into the course!`);
+  };
+
+  const handleDropCourseStudents = async (courseId, studentIds, deleteOrphanAccounts = false) => {
+    if (!courseId || !studentIds || studentIds.length === 0) return false;
+    const targetSet = new Set(studentIds);
+
+    // Determine which dropped students are safe to delete from users (no other enrollments & no submissions)
+    let orphanIdsToDelete = [];
+    if (deleteOrphanAccounts) {
+      const studentsInOtherCourses = new Set(
+        enrollments
+          .filter(e => (e.course_id !== courseId && e.courseId !== courseId))
+          .map(e => e.student_id || e.studentId)
+      );
+      const studentsWithSubmissions = new Set(
+        submissions.map(s => s.student_id || s.studentId)
+      );
+      orphanIdsToDelete = studentIds.filter(
+        id => !studentsInOtherCourses.has(id) && !studentsWithSubmissions.has(id)
+      );
+    }
+
+    if (isSupabaseConfigured) {
+      // Chunk deletes to stay well within PostgREST URL limits
+      const chunkSize = 100;
+      for (let i = 0; i < studentIds.length; i += chunkSize) {
+        const chunk = studentIds.slice(i, i + chunkSize);
+        const { error: enrollDelError } = await supabase
+          .from('enrollments')
+          .delete()
+          .eq('course_id', courseId)
+          .in('student_id', chunk);
+        if (enrollDelError) {
+          alert("Supabase Drop Students Error: " + enrollDelError.message);
+          return false;
+        }
+      }
+
+      if (orphanIdsToDelete.length > 0) {
+        for (let i = 0; i < orphanIdsToDelete.length; i += chunkSize) {
+          const chunk = orphanIdsToDelete.slice(i, i + chunkSize);
+          const { error: userDelError } = await supabase
+            .from('users')
+            .delete()
+            .in('id', chunk)
+            .eq('role', 'student');
+          if (userDelError) {
+            console.warn("Orphan student account cleanup warning:", userDelError.message);
+          }
+        }
+      }
+    }
+
+    setEnrollments(prev => prev.filter(e => {
+      const eCourse = e.course_id || e.courseId;
+      const eStudent = e.student_id || e.studentId;
+      return !(eCourse === courseId && targetSet.has(eStudent));
+    }));
+
+    if (orphanIdsToDelete.length > 0) {
+      const orphanSet = new Set(orphanIdsToDelete);
+      setUsers(prev => prev.filter(u => !orphanSet.has(u.id)));
+      triggerToast(`Dropped ${studentIds.length} student(s) from course and removed ${orphanIdsToDelete.length} unused student account(s).`);
+    } else {
+      triggerToast(`Dropped ${studentIds.length} student(s) from course.`);
+    }
+    return true;
   };
 
   const handleEnrollStudent = async (studentId, courseId) => {
@@ -2146,7 +2237,11 @@ Possible Solutions:
             <ClassRosterManager 
               users={users} 
               courses={visibleCourses}
-              onImportStudents={handleImportStudents} 
+              enrollments={enrollments}
+              activeCourseId={selectedCourseId}
+              onImportStudents={handleImportStudents}
+              onUpdateStudent={handleUpdateUser}
+              onDropStudents={handleDropCourseStudents}
             />
           )}
 

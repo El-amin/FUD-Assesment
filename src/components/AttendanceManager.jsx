@@ -1,5 +1,8 @@
-import React, { useState } from 'react';
-import { PlusCircle, MapPin, Activity, Clock, UserCheck, CheckCircle, XCircle, Calendar, ShieldAlert, Trash2 } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { 
+  PlusCircle, MapPin, Activity, Clock, UserCheck, CheckCircle, XCircle, 
+  Calendar, ShieldAlert, Trash2, Upload, FileSpreadsheet, Download, AlertCircle, X 
+} from 'lucide-react';
 
 export default function AttendanceManager({
   currentRole,
@@ -12,6 +15,7 @@ export default function AttendanceManager({
   onToggleAttendanceSession,
   onDeleteAttendanceSession,
   onMarkAttendance,
+  onBulkMarkAttendance,
   onDeleteAttendanceRecord,
   activeCourseId
 }) {
@@ -20,7 +24,7 @@ export default function AttendanceManager({
 
   // Lecturer Form & Selection States
   const [topic, setTopic] = useState('');
-  const [selectedCourseId, setSelectedCourseId] = useState(courses[0]?.id || '');
+  const [selectedCourseId, setSelectedCourseId] = useState(activeCourseId || courses[0]?.id || '');
   const [activeSessionIdForLogs, setActiveSessionIdForLogs] = useState(null);
   const [manualSearchQuery, setManualSearchQuery] = useState('');
   const [selectedStudentForManual, setSelectedStudentForManual] = useState(null);
@@ -28,12 +32,36 @@ export default function AttendanceManager({
   const [lecturerAttendanceTab, setLecturerAttendanceTab] = useState('single'); // 'single' or 'aggregated'
   const [cumulativeSearchQuery, setCumulativeSearchQuery] = useState('');
 
+  // Bulk Paper Attendance CSV Upload States
+  const [showBulkUploadPanel, setShowBulkUploadPanel] = useState(false);
+  const [bulkCsvFileName, setBulkCsvFileName] = useState('');
+  const [bulkPastedText, setBulkPastedText] = useState('');
+  const [bulkParsedRows, setBulkParsedRows] = useState([]);
+  const [bulkUploadError, setBulkUploadError] = useState('');
+  const [isUploadingBulk, setIsUploadingBulk] = useState(false);
+
   // Student Location Retrieval States
   const [isGettingLocation, setIsGettingLocation] = useState(false);
   const [gpsError, setGpsError] = useState('');
   const [manualGpsInput, setManualGpsInput] = useState(false);
   const [manualLat, setManualLat] = useState('');
   const [manualLng, setManualLng] = useState('');
+
+  useEffect(() => {
+    if (activeCourseId && courses.some(c => c.id === activeCourseId)) {
+      setSelectedCourseId(activeCourseId);
+    } else if ((!selectedCourseId || !courses.some(c => c.id === selectedCourseId)) && courses.length > 0) {
+      setSelectedCourseId(courses[0].id);
+    }
+  }, [activeCourseId, courses]);
+
+  // Reset bulk upload preview when switching sessions
+  useEffect(() => {
+    setBulkCsvFileName('');
+    setBulkPastedText('');
+    setBulkParsedRows([]);
+    setBulkUploadError('');
+  }, [activeSessionIdForLogs]);
 
   // Start Session (Lecturer)
   const handleInitiateSession = (e) => {
@@ -261,7 +289,302 @@ export default function AttendanceManager({
     onMarkAttendance(newRecord);
     setManualSearchQuery('');
     setSelectedStudentForManual(null);
-    alert(`${student.name} marked present manually!`);
+  };
+
+  // Download sample CSV template for paper attendance upload
+  const handleDownloadSampleAttendanceCSV = () => {
+    const sample = [
+      'REGNO,FULLNAME',
+      'FUD/CSC/22/1001,Haruna Usman',
+      'FUD/CSC/22/1002,Aisha Bello'
+    ].join('\n');
+    const blob = new Blob(['\uFEFF' + sample], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.setAttribute('href', url);
+    link.setAttribute('download', 'Paper_Attendance_Template.csv');
+    link.style.visibility = 'hidden';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  // Parse paper attendance CSV or pasted text and match against course/system students
+  const parseBulkAttendanceText = (text, sessionId) => {
+    setBulkUploadError('');
+    if (!text || !text.trim()) {
+      setBulkUploadError('No attendance entries found. Please upload a CSV file or paste student details.');
+      setBulkParsedRows([]);
+      return;
+    }
+
+    const sessionObj = attendanceSessions.find(s => s.id === sessionId);
+    const sessionCourseId = sessionObj?.course_id || sessionObj?.courseId || activeCourseId || selectedCourseId;
+
+    const allStudents = users.filter(u => u.role === 'student');
+    const enrolledIds = new Set(
+      enrollments
+        .filter(e => (e.course_id === sessionCourseId || e.courseId === sessionCourseId))
+        .map(e => e.student_id || e.studentId)
+    );
+    const enrolledPool = allStudents.filter(u => enrolledIds.has(u.id));
+
+    const presentIds = new Set(
+      attendanceRecords
+        .filter(r => (r.session_id === sessionId || r.sessionId === sessionId))
+        .map(r => r.student_id || r.studentId)
+    );
+
+    const normReg = (s) => String(s || '').toLowerCase().replace(/\s+/g, '').trim();
+    const normName = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    const normTokens = (s) => normName(s).split(' ').filter(Boolean).sort().join(' ');
+
+    const findMatchingStudent = (regInput, nameInput) => {
+      const rKey = normReg(regInput);
+      const nKey = normName(nameInput);
+      const tKey = normTokens(nameInput);
+
+      const searchInPool = (pool) => {
+        if (rKey) {
+          const byReg = pool.find(u => normReg(u.email) === rKey);
+          if (byReg) return byReg;
+        }
+        if (nKey) {
+          const byExactName = pool.find(u => normName(u.name) === nKey);
+          if (byExactName) return byExactName;
+          if (tKey) {
+            const byTokenName = pool.find(u => normTokens(u.name) === tKey);
+            if (byTokenName) return byTokenName;
+          }
+        }
+        // Fallback: if single-column input was placed in regInput or nameInput
+        const single = regInput || nameInput;
+        if (single) {
+          const sReg = normReg(single);
+          const sName = normName(single);
+          const sTok = normTokens(single);
+          return (
+            pool.find(u => normReg(u.email) === sReg) ||
+            pool.find(u => normName(u.name) === sName) ||
+            (sTok ? pool.find(u => normTokens(u.name) === sTok) : null) ||
+            null
+          );
+        }
+        return null;
+      };
+
+      const inCourse = searchInPool(enrolledPool);
+      if (inCourse) return { student: inCourse, isEnrolledInCourse: true };
+      const inSystem = searchInPool(allStudents);
+      if (inSystem) return { student: inSystem, isEnrolledInCourse: false };
+      return { student: null, isEnrolledInCourse: false };
+    };
+
+    const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    const nonEmptyLines = lines.map(l => l.trim()).filter(Boolean);
+    const usesTabs = nonEmptyLines.length > 0 && nonEmptyLines[0].includes('\t') && !nonEmptyLines[0].includes(',');
+
+    const splitLine = (line) => {
+      if (usesTabs) {
+        return line.split('\t').map(p => p.trim().replace(/^"|"$/g, '').trim());
+      }
+      return line.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/).map(p => {
+        let clean = p.trim();
+        if (clean.startsWith('"') && clean.endsWith('"')) {
+          clean = clean.substring(1, clean.length - 1).trim();
+        }
+        return clean;
+      });
+    };
+
+    const looksLikeRegNo = (str) => {
+      if (!str) return false;
+      const s = str.trim();
+      return (/[/-]/.test(s) && /\d/.test(s)) || (/^[A-Za-z0-9/_-]+$/.test(s) && /\d{2,}/.test(s));
+    };
+
+    const isPureSerial = (str) => {
+      if (!str) return false;
+      const s = str.trim().toLowerCase();
+      return /^\d+\.?$/.test(s) || s === 's/n' || s === 'sn' || s === 'no' || s === 'no.';
+    };
+
+    let headerMap = null;
+    const parsed = [];
+    const seenStudentIds = new Set();
+
+    for (const rawLine of lines) {
+      const cleanLine = rawLine.trim();
+      if (!cleanLine) continue;
+
+      const parts = splitLine(cleanLine);
+
+      const isHeader = parts.some(p => {
+        const lp = p.toLowerCase().replace(/[^a-z0-9\s/_-]/g, '').trim();
+        return lp === 'regno' || lp === 'reg no' || lp === 'reg_no' ||
+               lp === 'registration number' || lp === 'registration no' ||
+               lp === 'fullname' || lp === 'full name' || lp === 'full_name' ||
+               lp === 'student name' || lp === 'student_name' || lp === 'name' ||
+               lp.includes('matric') || lp === 's/n' || lp === 'sn';
+      });
+
+      if (isHeader) {
+        const map = { regNo: -1, name: -1, firstName: -1, lastName: -1 };
+        parts.forEach((p, idx) => {
+          const lp = p.toLowerCase().replace(/[^a-z0-9\s/_-]/g, '').trim();
+          if (map.regNo === -1 && (lp === 'regno' || lp === 'reg no' || lp === 'reg_no' || lp.includes('reg') || lp.includes('matric') || lp === 'student id' || lp === 'student_id')) {
+            map.regNo = idx;
+          } else if (map.firstName === -1 && (lp === 'first name' || lp === 'firstname' || lp === 'first_name' || lp === 'other names')) {
+            map.firstName = idx;
+          } else if (map.lastName === -1 && (lp === 'last name' || lp === 'lastname' || lp === 'last_name' || lp === 'surname')) {
+            map.lastName = idx;
+          } else if (map.name === -1 && (lp === 'fullname' || lp === 'full name' || lp === 'full_name' || lp === 'name' || lp === 'student name' || lp === 'student_name')) {
+            map.name = idx;
+          }
+        });
+        if (map.regNo !== -1 || map.name !== -1 || map.firstName !== -1 || map.lastName !== -1) {
+          headerMap = map;
+        }
+        continue;
+      }
+
+      let regNoInput = '';
+      let nameInput = '';
+
+      if (headerMap) {
+        regNoInput = headerMap.regNo !== -1 ? (parts[headerMap.regNo] || '').trim() : '';
+        if (headerMap.name !== -1) {
+          nameInput = (parts[headerMap.name] || '').trim();
+        } else if (headerMap.firstName !== -1 || headerMap.lastName !== -1) {
+          const ln = headerMap.lastName !== -1 ? (parts[headerMap.lastName] || '').trim() : '';
+          const fn = headerMap.firstName !== -1 ? (parts[headerMap.firstName] || '').trim() : '';
+          nameInput = [ln, fn].filter(Boolean).join(' ').trim();
+        }
+      } else {
+        const activeParts = [...parts];
+        if (activeParts.length >= 2 && isPureSerial(activeParts[0])) {
+          activeParts.shift();
+        }
+        if (activeParts.length === 1) {
+          if (looksLikeRegNo(activeParts[0])) {
+            regNoInput = activeParts[0];
+          } else {
+            nameInput = activeParts[0];
+          }
+        } else if (activeParts.length >= 2) {
+          if (looksLikeRegNo(activeParts[0]) && !looksLikeRegNo(activeParts[1])) {
+            regNoInput = activeParts[0];
+            nameInput = activeParts[1];
+          } else if (!looksLikeRegNo(activeParts[0]) && looksLikeRegNo(activeParts[1])) {
+            nameInput = activeParts[0];
+            regNoInput = activeParts[1];
+          } else {
+            regNoInput = activeParts[0];
+            nameInput = activeParts[1];
+          }
+        }
+      }
+
+      nameInput = nameInput.replace(/^\d+[\s.-]+/, '').trim();
+      regNoInput = regNoInput.trim();
+      if (!regNoInput && !nameInput) continue;
+
+      const { student, isEnrolledInCourse } = findMatchingStudent(regNoInput, nameInput);
+      let status = 'unmatched';
+      if (student) {
+        if (presentIds.has(student.id)) {
+          status = 'already_present';
+        } else if (seenStudentIds.has(student.id)) {
+          status = 'duplicate';
+        } else {
+          status = 'ready';
+          seenStudentIds.add(student.id);
+        }
+      }
+
+      parsed.push({
+        rawInput: [regNoInput, nameInput].filter(Boolean).join(' — '),
+        regNoInput,
+        nameInput,
+        matchedStudent: student,
+        isEnrolledInCourse,
+        status
+      });
+    }
+
+    if (parsed.length === 0) {
+      setBulkUploadError('No valid rows detected in the file/text. Please check the format.');
+      setBulkParsedRows([]);
+      return;
+    }
+
+    setBulkParsedRows(parsed);
+  };
+
+  const handleBulkFileUpload = (e, sessionId) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    setBulkCsvFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      parseBulkAttendanceText(evt.target.result, sessionId);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleCommitBulkAttendance = async (sessionId) => {
+    const readyRows = bulkParsedRows.filter(r => r.status === 'ready' && r.matchedStudent);
+    if (readyRows.length === 0) {
+      setBulkUploadError('No new matched students are ready to mark present.');
+      return;
+    }
+
+    setIsUploadingBulk(true);
+    setBulkUploadError('');
+    try {
+      const nowIso = new Date().toISOString();
+      const baseTs = Date.now();
+      const newRecords = readyRows.map((row, idx) => ({
+        id: `record_${baseTs}_${idx}_${Math.random().toString(36).substr(2, 4)}`,
+        session_id: sessionId,
+        sessionId: sessionId,
+        student_id: row.matchedStudent.id,
+        studentId: row.matchedStudent.id,
+        student_name: row.matchedStudent.name,
+        studentName: row.matchedStudent.name,
+        reg_no: row.matchedStudent.email,
+        regNo: row.matchedStudent.email,
+        marked_at: nowIso,
+        markedAt: nowIso,
+        gps_lat: null,
+        gpsLat: null,
+        gps_lng: null,
+        gpsLng: null,
+        ip_address: 'Paper CSV Upload',
+        ipAddress: 'Paper CSV Upload'
+      }));
+
+      if (onBulkMarkAttendance) {
+        const ok = await onBulkMarkAttendance(newRecords);
+        if (ok) {
+          setBulkParsedRows([]);
+          setBulkPastedText('');
+          setBulkCsvFileName('');
+          setShowBulkUploadPanel(false);
+        }
+      } else {
+        for (const rec of newRecords) {
+          await onMarkAttendance(rec);
+        }
+        setBulkParsedRows([]);
+        setBulkPastedText('');
+        setBulkCsvFileName('');
+        setShowBulkUploadPanel(false);
+      }
+    } finally {
+      setIsUploadingBulk(false);
+    }
   };
 
   const handleManualSubmit = (e, sessionId) => {
@@ -571,6 +894,10 @@ export default function AttendanceManager({
                             )
                           : [];
 
+                        const readyCount = bulkParsedRows.filter(r => r.status === 'ready').length;
+                        const alreadyPresentCount = bulkParsedRows.filter(r => r.status === 'already_present').length;
+                        const unmatchedCount = bulkParsedRows.filter(r => r.status === 'unmatched').length;
+
                         return (
                           <div style={{ 
                             position: 'relative', 
@@ -580,14 +907,27 @@ export default function AttendanceManager({
                             borderRadius: 'var(--radius-md)',
                             display: 'flex',
                             flexDirection: 'column',
-                            gap: '10px'
+                            gap: '12px'
                           }}>
-                            <div style={{ fontSize: '0.8rem', fontWeight: 'bold', color: 'var(--primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                              <UserCheck size={16} />
-                              Manual Roster Check-In
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                              <div style={{ fontSize: '0.82rem', fontWeight: 'bold', color: 'var(--primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <UserCheck size={16} />
+                                Manual Roster Check-In
+                              </div>
+
+                              <button
+                                type="button"
+                                className={showBulkUploadPanel ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+                                onClick={() => setShowBulkUploadPanel(prev => !prev)}
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.75rem', padding: '5px 12px' }}
+                              >
+                                <Upload size={14} />
+                                {showBulkUploadPanel ? 'Hide Bulk Paper CSV Upload' : 'Bulk Upload Paper Attendance (CSV)'}
+                              </button>
                             </div>
-                            <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                              <div style={{ flex: 1, position: 'relative' }}>
+
+                            <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+                              <div style={{ flex: '1 1 240px', position: 'relative' }}>
                                 <input 
                                   type="text" 
                                   className="form-input" 
@@ -599,10 +939,11 @@ export default function AttendanceManager({
                                     setShowManualDropdown(true);
                                   }}
                                   onFocus={() => setShowManualDropdown(true)}
-                                  style={{ height: '36px', fontSize: '0.85rem', paddingRight: '32px' }}
+                                  style={{ height: '36px', fontSize: '0.85rem', paddingRight: '32px', width: '100%' }}
                                 />
                                 {manualSearchQuery && (
                                   <button
+                                    type="button"
                                     onClick={() => {
                                       setManualSearchQuery('');
                                       setSelectedStudentForManual(null);
@@ -651,8 +992,8 @@ export default function AttendanceManager({
                                           borderBottom: '1px solid var(--border)',
                                           transition: 'background-color 0.2s'
                                         }}
-                                        onMouseEnter={e => e.target.style.backgroundColor = 'rgba(10, 92, 54, 0.05)'}
-                                        onMouseLeave={e => e.target.style.backgroundColor = 'transparent'}
+                                        onMouseEnter={e => e.currentTarget.style.backgroundColor = 'rgba(10, 92, 54, 0.05)'}
+                                        onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}
                                       >
                                         <div style={{ fontWeight: 'bold' }}>{student.name}</div>
                                         <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{student.email}</div>
@@ -667,9 +1008,7 @@ export default function AttendanceManager({
                                 disabled={!selectedStudentForManual}
                                 onClick={() => {
                                   if (selectedStudentForManual) {
-                                    handleManualCheckin(activeSessionIdForLogs, selectedStudentForManual.id);
-                                    setManualSearchQuery('');
-                                    setSelectedStudentForManual(null);
+                                    handleMarkManualAttendance(selectedStudentForManual, activeSessionIdForLogs);
                                   }
                                 }}
                                 style={{ height: '36px', padding: '0 16px', fontSize: '0.8rem' }}
@@ -677,9 +1016,232 @@ export default function AttendanceManager({
                                 Check In
                               </button>
                               <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                * For students without smartphones/charge
+                                * For students without smartphones/connectivity
                               </span>
                             </div>
+
+                            {/* Expandable Bulk Paper Attendance CSV Uploader */}
+                            {showBulkUploadPanel && (
+                              <div style={{
+                                marginTop: '6px',
+                                padding: '16px',
+                                backgroundColor: 'var(--bg-card)',
+                                border: '1px solid var(--primary)',
+                                borderRadius: 'var(--radius-md)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '14px'
+                              }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--primary)' }}>
+                                    <FileSpreadsheet size={18} />
+                                    <div>
+                                      <div style={{ fontSize: '0.88rem', fontWeight: '800' }}>
+                                        Bulk Upload Paper Attendance (CSV / Paste)
+                                      </div>
+                                      <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                                        Upload a CSV containing Reg Numbers and/or Student Names transcribed from paper attendance sheets.
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    className="btn btn-outline btn-sm"
+                                    onClick={handleDownloadSampleAttendanceCSV}
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.74rem' }}
+                                  >
+                                    <Download size={13} />
+                                    Sample CSV
+                                  </button>
+                                </div>
+
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                                  {/* CSV File Upload */}
+                                  <div style={{
+                                    border: '2px dashed var(--border)',
+                                    borderRadius: 'var(--radius-sm)',
+                                    padding: '18px 14px',
+                                    textAlign: 'center',
+                                    backgroundColor: 'var(--bg-app)',
+                                    position: 'relative',
+                                    cursor: 'pointer',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: '6px'
+                                  }}>
+                                    <input
+                                      type="file"
+                                      accept=".csv,.txt"
+                                      onChange={e => handleBulkFileUpload(e, activeSessionIdForLogs)}
+                                      style={{
+                                        position: 'absolute',
+                                        inset: 0,
+                                        width: '100%',
+                                        height: '100%',
+                                        opacity: 0,
+                                        cursor: 'pointer'
+                                      }}
+                                    />
+                                    <Upload size={22} style={{ color: 'var(--primary)', opacity: 0.8 }} />
+                                    <span style={{ fontSize: '0.8rem', fontWeight: '700', color: 'var(--text-title)' }}>
+                                      {bulkCsvFileName || 'Click to Upload Attendance CSV'}
+                                    </span>
+                                    <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                                      Accepts Reg No, Name, or both (with or without S/N)
+                                    </span>
+                                  </div>
+
+                                  {/* Quick Copy/Paste */}
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                    <textarea
+                                      className="form-input"
+                                      rows={3}
+                                      placeholder="Or paste Reg Numbers / Names (one per line):&#10;FUD/CSC/22/1001, Haruna Usman&#10;FUD/CSC/22/1002"
+                                      value={bulkPastedText}
+                                      onChange={e => setBulkPastedText(e.target.value)}
+                                      style={{ width: '100%', resize: 'none', fontSize: '0.78rem', fontFamily: 'monospace', padding: '8px' }}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="btn btn-outline btn-sm"
+                                      onClick={() => parseBulkAttendanceText(bulkPastedText, activeSessionIdForLogs)}
+                                      style={{ fontSize: '0.76rem' }}
+                                    >
+                                      Parse Pasted List
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {bulkUploadError && (
+                                  <div style={{
+                                    padding: '10px 12px',
+                                    backgroundColor: 'rgba(220, 38, 38, 0.08)',
+                                    border: '1px solid rgba(220, 38, 38, 0.18)',
+                                    color: 'var(--color-danger)',
+                                    borderRadius: 'var(--radius-sm)',
+                                    fontSize: '0.8rem',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    fontWeight: '600'
+                                  }}>
+                                    <AlertCircle size={15} />
+                                    <span>{bulkUploadError}</span>
+                                  </div>
+                                )}
+
+                                {/* Parsed Preview Table */}
+                                {bulkParsedRows.length > 0 && (
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', fontSize: '0.75rem', fontWeight: '700' }}>
+                                        <span style={{ padding: '3px 8px', borderRadius: '10px', backgroundColor: 'rgba(22, 163, 74, 0.1)', color: 'var(--primary)' }}>
+                                          {readyCount} Ready to Mark
+                                        </span>
+                                        {alreadyPresentCount > 0 && (
+                                          <span style={{ padding: '3px 8px', borderRadius: '10px', backgroundColor: 'rgba(234, 88, 12, 0.1)', color: 'var(--color-warning)' }}>
+                                            {alreadyPresentCount} Already Present
+                                          </span>
+                                        )}
+                                        {unmatchedCount > 0 && (
+                                          <span style={{ padding: '3px 8px', borderRadius: '10px', backgroundColor: 'rgba(220, 38, 38, 0.1)', color: 'var(--color-danger)' }}>
+                                            {unmatchedCount} Not Found
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      <div style={{ display: 'flex', gap: '8px' }}>
+                                        <button
+                                          type="button"
+                                          className="btn btn-outline btn-sm"
+                                          onClick={() => {
+                                            setBulkParsedRows([]);
+                                            setBulkCsvFileName('');
+                                            setBulkUploadError('');
+                                          }}
+                                          style={{ fontSize: '0.75rem' }}
+                                        >
+                                          <X size={13} /> Clear
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn btn-primary btn-sm"
+                                          disabled={readyCount === 0 || isUploadingBulk}
+                                          onClick={() => handleCommitBulkAttendance(activeSessionIdForLogs)}
+                                          style={{ fontSize: '0.75rem' }}
+                                        >
+                                          <CheckCircle size={13} />
+                                          {isUploadingBulk ? 'Saving...' : `Mark ${readyCount} Student(s) Present`}
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    <div style={{ maxHeight: '220px', overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)' }}>
+                                      <table className="table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
+                                        <thead>
+                                          <tr style={{ borderBottom: '1px solid var(--border)', backgroundColor: 'var(--bg-app)' }}>
+                                            <th style={{ textAlign: 'left', padding: '8px' }}>CSV Entry</th>
+                                            <th style={{ textAlign: 'left', padding: '8px' }}>Matched Student</th>
+                                            <th style={{ textAlign: 'center', padding: '8px' }}>Status</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody>
+                                          {bulkParsedRows.map((row, idx) => (
+                                            <tr key={idx} style={{ borderBottom: '1px solid var(--border)' }}>
+                                              <td style={{ padding: '7px 8px', fontFamily: 'monospace', color: 'var(--text-muted)' }}>
+                                                {row.rawInput}
+                                              </td>
+                                              <td style={{ padding: '7px 8px' }}>
+                                                {row.matchedStudent ? (
+                                                  <div>
+                                                    <span style={{ fontWeight: '700', color: 'var(--text-title)' }}>{row.matchedStudent.name}</span>
+                                                    <span style={{ marginLeft: '6px', fontFamily: 'monospace', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                                                      ({row.matchedStudent.email})
+                                                    </span>
+                                                    {!row.isEnrolledInCourse && (
+                                                      <span style={{ marginLeft: '6px', fontSize: '0.68rem', color: '#2563eb', fontWeight: '600' }}>
+                                                        [Outside Course Roster]
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                ) : (
+                                                  <span style={{ color: 'var(--color-danger)', fontStyle: 'italic' }}>No matching student account</span>
+                                                )}
+                                              </td>
+                                              <td style={{ padding: '7px 8px', textAlign: 'center' }}>
+                                                {row.status === 'ready' && (
+                                                  <span style={{ padding: '2px 7px', borderRadius: '10px', fontSize: '0.68rem', fontWeight: '700', backgroundColor: 'rgba(22, 163, 74, 0.1)', color: 'var(--primary)' }}>
+                                                    Ready to Mark
+                                                  </span>
+                                                )}
+                                                {row.status === 'already_present' && (
+                                                  <span style={{ padding: '2px 7px', borderRadius: '10px', fontSize: '0.68rem', fontWeight: '700', backgroundColor: 'rgba(234, 88, 12, 0.1)', color: 'var(--color-warning)' }}>
+                                                    Already Present
+                                                  </span>
+                                                )}
+                                                {row.status === 'duplicate' && (
+                                                  <span style={{ padding: '2px 7px', borderRadius: '10px', fontSize: '0.68rem', fontWeight: '700', backgroundColor: 'rgba(100, 116, 139, 0.12)', color: 'var(--text-muted)' }}>
+                                                    Duplicate Row
+                                                  </span>
+                                                )}
+                                                {row.status === 'unmatched' && (
+                                                  <span style={{ padding: '2px 7px', borderRadius: '10px', fontSize: '0.68rem', fontWeight: '700', backgroundColor: 'rgba(220, 38, 38, 0.1)', color: 'var(--color-danger)' }}>
+                                                    Not Found (Skip)
+                                                  </span>
+                                                )}
+                                              </td>
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
                         );
                       })()}

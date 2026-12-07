@@ -1528,8 +1528,59 @@ Possible Solutions:
         return;
       }
     }
-    setAttendanceRecords([...attendanceRecords, newRecord]);
+    setAttendanceRecords(prev => [...prev, newRecord]);
     triggerToast("Attendance successfully checked in!");
+  };
+
+  const handleBulkMarkAttendance = async (newRecords) => {
+    if (!newRecords || newRecords.length === 0) return false;
+
+    const existingKeys = new Set(
+      attendanceRecords.map(r => `${r.session_id || r.sessionId}::${r.student_id || r.studentId}`)
+    );
+
+    const uniqueNewRecords = [];
+    const seenInBatch = new Set();
+    for (const r of newRecords) {
+      const key = `${r.session_id || r.sessionId}::${r.student_id || r.studentId}`;
+      if (existingKeys.has(key) || seenInBatch.has(key)) continue;
+      seenInBatch.add(key);
+      uniqueNewRecords.push(r);
+    }
+
+    if (uniqueNewRecords.length === 0) {
+      triggerToast("All matched students are already marked present for this session.");
+      return true;
+    }
+
+    if (isSupabaseConfigured) {
+      const dbRecords = uniqueNewRecords.map(r => ({
+        id: r.id,
+        session_id: r.session_id || r.sessionId,
+        student_id: r.student_id || r.studentId,
+        student_name: r.student_name || r.studentName,
+        reg_no: r.reg_no || r.regNo,
+        gps_lat: r.gps_lat ?? null,
+        gps_lng: r.gps_lng ?? null,
+        ip_address: r.ip_address || r.ipAddress || 'Paper CSV Upload'
+      }));
+
+      const chunkSize = 100;
+      for (let i = 0; i < dbRecords.length; i += chunkSize) {
+        const chunk = dbRecords.slice(i, i + chunkSize);
+        const { error } = await supabase
+          .from('attendance_records')
+          .upsert(chunk, { onConflict: 'session_id,student_id', ignoreDuplicates: true });
+        if (error) {
+          alert(formatDbError("Supabase Bulk Attendance Upload Error", error));
+          return false;
+        }
+      }
+    }
+
+    setAttendanceRecords(prev => [...prev, ...uniqueNewRecords]);
+    triggerToast(`Successfully marked ${uniqueNewRecords.length} student(s) present via CSV upload!`);
+    return true;
   };
 
   const handleDeleteAttendanceRecord = async (recordId) => {
@@ -2308,6 +2359,7 @@ Possible Solutions:
               onToggleAttendanceSession={handleToggleAttendanceSession}
               onDeleteAttendanceSession={handleDeleteAttendanceSession}
               onMarkAttendance={handleMarkAttendance}
+              onBulkMarkAttendance={handleBulkMarkAttendance}
               onDeleteAttendanceRecord={handleDeleteAttendanceRecord}
               activeCourseId={selectedCourseId}
             />

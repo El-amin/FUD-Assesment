@@ -36,6 +36,7 @@ export default function ClassRosterManager({
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [previewFilter, setPreviewFilter] = useState('unenrolled'); // 'unenrolled' | 'all'
 
   // Enrolled roster management state
   const [rosterSearch, setRosterSearch] = useState('');
@@ -401,7 +402,52 @@ export default function ClassRosterManager({
     }
   };
 
-  // Import Submission
+  // Live evaluation of parsed students against current users & selected course enrollments
+  const evaluatedParsedStudents = useMemo(() => {
+    const normReg = (s) => String(s || '').toLowerCase().replace(/\s+/g, '').trim();
+    const userByReg = new Map();
+    const userById = new Map();
+    users.forEach(u => {
+      if (u.email) userByReg.set(normReg(u.email), u);
+      if (u.id) userById.set(u.id, u);
+    });
+
+    const seenInFile = new Set();
+    return parsedStudents.map(s => {
+      const rKey = normReg(s.regNo);
+      const fallbackId = `student_${s.regNo.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+      const existingUser = userByReg.get(rKey) || userById.get(fallbackId) || userById.get(s.id) || null;
+      const resolvedId = existingUser ? existingUser.id : fallbackId;
+      const isExisting = Boolean(existingUser);
+      const isAlreadyEnrolled = enrolledStudentIdSet.has(resolvedId);
+      const isDuplicateInCsv = seenInFile.has(rKey);
+      if (rKey) seenInFile.add(rKey);
+
+      return {
+        ...s,
+        id: resolvedId,
+        isExisting,
+        isAlreadyEnrolled,
+        isDuplicateInCsv
+      };
+    });
+  }, [parsedStudents, users, enrolledStudentIdSet]);
+
+  const previewCounts = useMemo(() => {
+    const newCount = evaluatedParsedStudents.filter(s => !s.isDuplicateInCsv && !s.isExisting && !s.isAlreadyEnrolled).length;
+    const existingToEnrollCount = evaluatedParsedStudents.filter(s => !s.isDuplicateInCsv && s.isExisting && !s.isAlreadyEnrolled).length;
+    const alreadyEnrolledCount = evaluatedParsedStudents.filter(s => !s.isDuplicateInCsv && s.isAlreadyEnrolled).length;
+    const duplicateCount = evaluatedParsedStudents.filter(s => s.isDuplicateInCsv).length;
+    return {
+      newCount,
+      existingToEnrollCount,
+      toEnrollCount: newCount + existingToEnrollCount,
+      alreadyEnrolledCount,
+      duplicateCount
+    };
+  }, [evaluatedParsedStudents]);
+
+  // Import Submission (picks ONLY students not yet enrolled in targetCourseId)
   const handleCommitImport = async () => {
     setErrorMsg('');
     setSuccessMsg('');
@@ -410,21 +456,12 @@ export default function ClassRosterManager({
       setErrorMsg('Please select a target course first.');
       return;
     }
-    
-    // Deduplicate parsed entries by regNo/id
-    const seen = new Set();
-    const uniqueParsed = parsedStudents.filter(s => {
-      const key = s.regNo.toLowerCase().trim();
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
 
-    const newStudents = uniqueParsed.filter(s => !s.isExisting);
-    const existingToEnroll = uniqueParsed.filter(s => s.isExisting && !s.isAlreadyEnrolled);
+    const newStudents = evaluatedParsedStudents.filter(s => !s.isDuplicateInCsv && !s.isExisting && !s.isAlreadyEnrolled);
+    const existingToEnroll = evaluatedParsedStudents.filter(s => !s.isDuplicateInCsv && s.isExisting && !s.isAlreadyEnrolled);
     
     if (newStudents.length === 0 && existingToEnroll.length === 0) {
-      setErrorMsg('All parsed students are already enrolled in the selected course.');
+      setErrorMsg('All students in this file are already enrolled in the selected course.');
       return;
     }
 
@@ -449,8 +486,9 @@ export default function ClassRosterManager({
       );
       
       const totalEnrolled = cleanImportData.length + existingToEnroll.length;
+      const skipped = previewCounts.alreadyEnrolledCount;
       setSuccessMsg(
-        `Successfully enrolled ${totalEnrolled} student(s) into ${targetCourse ? targetCourse.code : 'the selected course'} (${cleanImportData.length} new, ${existingToEnroll.length} existing account(s)).`
+        `Successfully enrolled ${totalEnrolled} unenrolled student(s) into ${targetCourse ? targetCourse.code : 'the selected course'} (${cleanImportData.length} new account(s), ${existingToEnroll.length} existing account(s); ${skipped} already enrolled skipped).`
       );
       setParsedStudents([]);
       setPastedText('');
@@ -762,112 +800,185 @@ export default function ClassRosterManager({
       </div>
 
       {/* Parse Roster Preview */}
-      {parsedStudents.length > 0 && (
-        <div className="card" style={{ padding: '24px', border: '2px solid var(--primary)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--primary)' }}>
-              <UserCheck size={20} />
-              <h3 style={{ fontSize: '1rem', fontWeight: '800', margin: 0 }}>
-                Parsed Student List Preview ({parsedStudents.length} entries)
-              </h3>
-            </div>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                onClick={handleSwapPreviewColumns}
-                title="Swap Registration Number and Name columns if they appear reversed"
-              >
-                <ArrowLeftRight size={14} />
-                Swap Reg No &amp; Name
-              </button>
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                onClick={() => { setParsedStudents([]); setCsvFile(null); }}
-              >
-                <X size={14} />
-                Clear
-              </button>
-              <button 
-                type="button" 
-                className="btn btn-primary"
-                onClick={handleCommitImport}
-                disabled={isSubmitting}
-              >
-                <Sparkles size={16} />
-                {isSubmitting ? 'Importing...' : 'Confirm Bulk Import'}
-              </button>
-            </div>
-          </div>
+      {evaluatedParsedStudents.length > 0 && (() => {
+        const displayedPreviewRows = previewFilter === 'unenrolled'
+          ? evaluatedParsedStudents.filter(s => !s.isDuplicateInCsv && !s.isAlreadyEnrolled)
+          : evaluatedParsedStudents;
 
-          <div style={{ maxHeight: '320px', overflowY: 'auto' }}>
-            <table className="table" style={{ width: '100%', borderCollapse: 'collapse' }}>
-              <thead>
-                <tr style={{ borderBottom: '2px solid var(--border)' }}>
-                  <th style={{ textAlign: 'left', padding: '10px' }}>Avatar</th>
-                  <th style={{ textAlign: 'left', padding: '10px' }}>Reg No (Username/Password)</th>
-                  <th style={{ textAlign: 'left', padding: '10px' }}>Parsed Name</th>
-                  <th style={{ textAlign: 'left', padding: '10px' }}>Department</th>
-                  <th style={{ textAlign: 'left', padding: '10px' }}>Level</th>
-                  <th style={{ textAlign: 'center', padding: '10px' }}>Status Check</th>
-                </tr>
-              </thead>
-              <tbody>
-                {parsedStudents.map((s, index) => (
-                  <tr key={index} style={{ borderBottom: '1px solid var(--border)' }}>
-                    <td style={{ padding: '10px' }}>
-                      <div className="user-avatar" style={{ margin: 0, width: '28px', height: '28px', fontSize: '0.75rem' }}>
-                        {s.avatar}
-                      </div>
-                    </td>
-                    <td style={{ padding: '10px', fontFamily: 'monospace', fontSize: '0.8rem' }}>{s.regNo}</td>
-                    <td style={{ padding: '10px', fontWeight: 'bold' }}>{s.name}</td>
-                    <td style={{ padding: '10px', fontSize: '0.8rem', color: 'var(--text-muted)' }}>{s.department || 'N/A'}</td>
-                    <td style={{ padding: '10px', fontSize: '0.8rem', color: 'var(--text-muted)' }}>{s.level || 'N/A'}</td>
-                    <td style={{ padding: '10px', textAlign: 'center' }}>
-                      {s.isAlreadyEnrolled ? (
-                        <span style={{
-                          padding: '3px 8px',
-                          backgroundColor: 'rgba(234, 88, 12, 0.1)',
-                          color: 'var(--color-warning)',
-                          borderRadius: '12px',
-                          fontSize: '0.7rem',
-                          fontWeight: '700'
-                        }}>
-                          Already Enrolled (Will Skip)
-                        </span>
-                      ) : s.isExisting ? (
-                        <span style={{
-                          padding: '3px 8px',
-                          backgroundColor: 'rgba(37, 99, 235, 0.1)',
-                          color: '#2563eb',
-                          borderRadius: '12px',
-                          fontSize: '0.7rem',
-                          fontWeight: '700'
-                        }}>
-                          Existing Account (Will Enroll)
-                        </span>
-                      ) : (
-                        <span style={{
-                          padding: '3px 8px',
-                          backgroundColor: 'rgba(22, 163, 74, 0.1)',
-                          color: 'var(--primary)',
-                          borderRadius: '12px',
-                          fontSize: '0.7rem',
-                          fontWeight: '700'
-                        }}>
-                          Ready to Import
-                        </span>
-                      )}
-                    </td>
+        return (
+          <div className="card" style={{ padding: '24px', border: '2px solid var(--primary)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--primary)' }}>
+                <UserCheck size={20} />
+                <div>
+                  <h3 style={{ fontSize: '1rem', fontWeight: '800', margin: 0 }}>
+                    Parsed Student List Preview ({evaluatedParsedStudents.length} total in file)
+                  </h3>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                    Already enrolled students in {targetCourse ? targetCourse.code : 'this course'} are automatically skipped.
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={handleSwapPreviewColumns}
+                  title="Swap Registration Number and Name columns if they appear reversed"
+                >
+                  <ArrowLeftRight size={14} />
+                  Swap Reg No &amp; Name
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => { setParsedStudents([]); setCsvFile(null); }}
+                >
+                  <X size={14} />
+                  Clear
+                </button>
+                <button 
+                  type="button" 
+                  className="btn btn-primary"
+                  onClick={handleCommitImport}
+                  disabled={isSubmitting || previewCounts.toEnrollCount === 0}
+                >
+                  <Sparkles size={16} />
+                  {isSubmitting
+                    ? 'Enrolling...'
+                    : previewCounts.toEnrollCount > 0
+                      ? `Enroll ${previewCounts.toEnrollCount} Unenrolled Student(s)`
+                      : 'All Students Already Enrolled'}
+                </button>
+              </div>
+            </div>
+
+            {/* Summary Badges & Filter Toggle */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '14px', padding: '10px 12px', backgroundColor: 'var(--bg-app)', borderRadius: 'var(--radius-sm)' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', fontSize: '0.75rem', fontWeight: '700' }}>
+                <span style={{ padding: '3px 9px', borderRadius: '12px', backgroundColor: 'rgba(22, 163, 74, 0.12)', color: 'var(--primary)' }}>
+                  {previewCounts.newCount} New (Will Register &amp; Enroll)
+                </span>
+                {previewCounts.existingToEnrollCount > 0 && (
+                  <span style={{ padding: '3px 9px', borderRadius: '12px', backgroundColor: 'rgba(37, 99, 235, 0.12)', color: '#2563eb' }}>
+                    {previewCounts.existingToEnrollCount} Existing Account (Will Enroll)
+                  </span>
+                )}
+                <span style={{ padding: '3px 9px', borderRadius: '12px', backgroundColor: 'rgba(234, 88, 12, 0.12)', color: 'var(--color-warning)' }}>
+                  {previewCounts.alreadyEnrolledCount} Already Enrolled (Will Skip)
+                </span>
+                {previewCounts.duplicateCount > 0 && (
+                  <span style={{ padding: '3px 9px', borderRadius: '12px', backgroundColor: 'rgba(100, 116, 139, 0.15)', color: 'var(--text-muted)' }}>
+                    {previewCounts.duplicateCount} Duplicate in File
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <button
+                  type="button"
+                  className={previewFilter === 'unenrolled' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+                  onClick={() => setPreviewFilter('unenrolled')}
+                  style={{ fontSize: '0.72rem', padding: '4px 10px' }}
+                >
+                  Not Yet Enrolled Only ({previewCounts.toEnrollCount})
+                </button>
+                <button
+                  type="button"
+                  className={previewFilter === 'all' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+                  onClick={() => setPreviewFilter('all')}
+                  style={{ fontSize: '0.72rem', padding: '4px 10px' }}
+                >
+                  Show All ({evaluatedParsedStudents.length})
+                </button>
+              </div>
+            </div>
+
+            <div style={{ maxHeight: '320px', overflowY: 'auto' }}>
+              <table className="table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr style={{ borderBottom: '2px solid var(--border)' }}>
+                    <th style={{ textAlign: 'left', padding: '10px' }}>Avatar</th>
+                    <th style={{ textAlign: 'left', padding: '10px' }}>Reg No (Username/Password)</th>
+                    <th style={{ textAlign: 'left', padding: '10px' }}>Parsed Name</th>
+                    <th style={{ textAlign: 'left', padding: '10px' }}>Department</th>
+                    <th style={{ textAlign: 'left', padding: '10px' }}>Level</th>
+                    <th style={{ textAlign: 'center', padding: '10px' }}>Status Check</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {displayedPreviewRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+                        All students in this CSV are already enrolled in {targetCourse ? targetCourse.code : 'this course'}. Click &ldquo;Show All&rdquo; to inspect them.
+                      </td>
+                    </tr>
+                  ) : displayedPreviewRows.map((s, index) => (
+                    <tr key={index} style={{ borderBottom: '1px solid var(--border)' }}>
+                      <td style={{ padding: '10px' }}>
+                        <div className="user-avatar" style={{ margin: 0, width: '28px', height: '28px', fontSize: '0.75rem' }}>
+                          {s.avatar}
+                        </div>
+                      </td>
+                      <td style={{ padding: '10px', fontFamily: 'monospace', fontSize: '0.8rem' }}>{s.regNo}</td>
+                      <td style={{ padding: '10px', fontWeight: 'bold' }}>{s.name}</td>
+                      <td style={{ padding: '10px', fontSize: '0.8rem', color: 'var(--text-muted)' }}>{s.department || 'N/A'}</td>
+                      <td style={{ padding: '10px', fontSize: '0.8rem', color: 'var(--text-muted)' }}>{s.level || 'N/A'}</td>
+                      <td style={{ padding: '10px', textAlign: 'center' }}>
+                        {s.isDuplicateInCsv ? (
+                          <span style={{
+                            padding: '3px 8px',
+                            backgroundColor: 'rgba(100, 116, 139, 0.15)',
+                            color: 'var(--text-muted)',
+                            borderRadius: '12px',
+                            fontSize: '0.7rem',
+                            fontWeight: '700'
+                          }}>
+                            Duplicate in File (Skip)
+                          </span>
+                        ) : s.isAlreadyEnrolled ? (
+                          <span style={{
+                            padding: '3px 8px',
+                            backgroundColor: 'rgba(234, 88, 12, 0.1)',
+                            color: 'var(--color-warning)',
+                            borderRadius: '12px',
+                            fontSize: '0.7rem',
+                            fontWeight: '700'
+                          }}>
+                            Already Enrolled (Will Skip)
+                          </span>
+                        ) : s.isExisting ? (
+                          <span style={{
+                            padding: '3px 8px',
+                            backgroundColor: 'rgba(37, 99, 235, 0.1)',
+                            color: '#2563eb',
+                            borderRadius: '12px',
+                            fontSize: '0.7rem',
+                            fontWeight: '700'
+                          }}>
+                            Existing Account (Will Enroll)
+                          </span>
+                        ) : (
+                          <span style={{
+                            padding: '3px 8px',
+                            backgroundColor: 'rgba(22, 163, 74, 0.1)',
+                            color: 'var(--primary)',
+                            borderRadius: '12px',
+                            fontSize: '0.7rem',
+                            fontWeight: '700'
+                          }}>
+                            Ready to Import
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Enrolled Students Roster Management Table */}
       <div className="card" style={{ padding: '24px' }}>

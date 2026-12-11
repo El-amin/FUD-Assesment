@@ -1072,8 +1072,9 @@ Possible Solutions:
     ].filter((id, idx, arr) => id && arr.indexOf(id) === idx && !alreadyEnrolledIds.has(id));
 
     const nowIso = new Date().toISOString();
-    const newEnrollments = studentIdsToEnroll.map(studentId => ({
-      id: `enroll_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
+    const baseTs = Date.now();
+    const newEnrollments = studentIdsToEnroll.map((studentId, idx) => ({
+      id: `enroll_${baseTs}_${idx}_${Math.random().toString(36).substr(2, 5)}`,
       student_id: studentId,
       studentId: studentId,
       course_id: targetCourseId,
@@ -1083,32 +1084,45 @@ Possible Solutions:
     }));
 
     if (isSupabaseConfigured) {
+      const chunkSize = 100;
       if (newStudents.length > 0) {
-        const { error: usersError } = await supabase.from('users').insert(newStudents);
-        if (usersError) {
-          throw new Error(usersError.message);
+        for (let i = 0; i < newStudents.length; i += chunkSize) {
+          const chunk = newStudents.slice(i, i + chunkSize);
+          const { error: usersError } = await supabase
+            .from('users')
+            .upsert(chunk, { onConflict: 'id', ignoreDuplicates: true });
+          if (usersError) {
+            throw new Error(usersError.message);
+          }
         }
       }
       
       if (newEnrollments.length > 0) {
-        const { error: enrollError } = await supabase.from('enrollments').insert(newEnrollments.map(e => ({
-          id: e.id,
-          student_id: e.student_id,
-          course_id: e.course_id
-        })));
-        if (enrollError) {
-          console.error("Enrollment insert warning:", enrollError.message);
+        for (let i = 0; i < newEnrollments.length; i += chunkSize) {
+          const chunk = newEnrollments.slice(i, i + chunkSize).map(e => ({
+            id: e.id,
+            student_id: e.student_id,
+            course_id: e.course_id
+          }));
+          const { error: enrollError } = await supabase.from('enrollments').insert(chunk);
+          if (enrollError) {
+            console.error("Enrollment insert warning:", enrollError.message);
+          }
         }
       }
     }
     
     if (newStudents.length > 0) {
-      setUsers(prev => [...prev, ...newStudents]);
+      setUsers(prev => {
+        const existingIds = new Set(prev.map(u => u.id));
+        const trulyNew = newStudents.filter(s => !existingIds.has(s.id));
+        return [...prev, ...trulyNew];
+      });
     }
     if (newEnrollments.length > 0) {
       setEnrollments(prev => [...prev, ...newEnrollments]);
     }
-    triggerToast(`Registered ${newStudents.length} new student(s) and enrolled ${newEnrollments.length} student(s) into the course!`);
+    triggerToast(`Enrolled ${newEnrollments.length} unenrolled student(s) into the course (${newStudents.length} new account(s))!`);
   };
 
   const handleDropCourseStudents = async (courseId, studentIds, deleteOrphanAccounts = false) => {

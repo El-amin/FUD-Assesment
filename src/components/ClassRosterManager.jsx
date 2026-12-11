@@ -135,21 +135,32 @@ export default function ClassRosterManager({
       .toUpperCase() || 'ST';
   };
 
-  // CSV/Text Row Parser - Header-aware & handles variable column ordering & serial numbers
+  // CSV/Text Row Parser - Header-aware & handles variable column ordering, title rows & serial numbers
   const parseRows = (text) => {
     const cleanText = String(text || '').replace(/^\uFEFF/, '');
     const lines = cleanText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     const result = [];
     let lineNum = 0;
 
-    // Detect if the text is predominantly tab-separated (e.g., copied from Excel)
+    // Detect delimiter (tab, semicolon, or comma) from the first few non-empty lines
     const nonEmptyLines = lines.map(l => l.trim()).filter(Boolean);
-    const usesTabs = nonEmptyLines.length > 0 && nonEmptyLines[0].includes('\t') && !nonEmptyLines[0].includes(',');
+    const sampleLine = nonEmptyLines.find(l => l.includes(',') || l.includes('\t') || l.includes(';')) || nonEmptyLines[0] || '';
+    const usesTabs = sampleLine.includes('\t') && !sampleLine.includes(',');
+    const usesSemicolon = !usesTabs && sampleLine.includes(';') && !sampleLine.includes(',');
 
-    // Helper to split CSV or TSV lines correctly respecting quotes
+    // Helper to split CSV, TSV, or semicolon lines correctly respecting quotes
     const splitLine = (line) => {
       if (usesTabs) {
         return line.split('\t').map(p => p.trim().replace(/^"|"$/g, '').trim());
+      }
+      if (usesSemicolon) {
+        return line.split(/;(?=(?:(?:[^"]*"){2})*[^"]*$)/).map(p => {
+          let clean = p.trim();
+          if (clean.startsWith('"') && clean.endsWith('"')) {
+            clean = clean.substring(1, clean.length - 1).trim();
+          }
+          return clean;
+        });
       }
       return line.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/).map(p => {
         let clean = p.trim();
@@ -163,14 +174,14 @@ export default function ClassRosterManager({
     const looksLikeRegNo = (str) => {
       if (!str) return false;
       const s = str.trim();
-      // Contains slash or dash with digits, or alphanumeric code with digits (e.g., FUD/CSC/22/1001, CSC22001)
+      // Contains slash or dash with digits, or alphanumeric code with digits (e.g., FCP/CSC/24/1001, CSC22001)
       return (/[/-]/.test(s) && /\d/.test(s)) || (/^[A-Za-z0-9/_-]+$/.test(s) && /\d{2,}/.test(s));
     };
 
     const isPureSerial = (str) => {
       if (!str) return false;
       const s = str.trim().toLowerCase();
-      return /^\d+\.?$/.test(s) || s === 's/n' || s === 'sn' || s === 'no' || s === 'no.';
+      return /^\d+\.?$/.test(s) || s === 's/n' || s === 'sn' || s === 's/no' || s === 'no' || s === 'no.';
     };
 
     // Header mapping if detected
@@ -182,10 +193,16 @@ export default function ClassRosterManager({
       if (!cleanLine) continue;
 
       const parts = splitLine(cleanLine);
+      const nonEmptyParts = parts.filter(p => p.trim() !== '');
+
+      // Skip blank-padded rows, title/banner rows, or footer summary rows with < 2 non-empty values
+      if (nonEmptyParts.length < 2) {
+        continue;
+      }
       
       // Determine if this is a header row
       const isHeader = parts.some(p => {
-        const lp = p.toLowerCase().replace(/[^a-z0-9\s/_-]/g, '').trim();
+        const lp = p.toLowerCase().replace(/[^a-z0-9\s/_-]/g, '').replace(/\s+/g, ' ').trim();
         return lp === 'regno' ||
                lp === 'reg no' ||
                lp === 'reg_no' ||
@@ -197,6 +214,7 @@ export default function ClassRosterManager({
                lp === 'department' ||
                lp === 'level' ||
                lp === 'name' || 
+               lp === 'names' ||
                lp === 'student name' || 
                lp === 'student_name' ||
                lp === 'first name' ||
@@ -204,20 +222,21 @@ export default function ClassRosterManager({
                lp === 'surname' ||
                lp.includes('matric') || 
                lp === 's/n' || 
+               lp === 's/no' ||
                lp === 'sn';
       });
 
       if (isHeader) {
         const map = { regNo: -1, name: -1, firstName: -1, lastName: -1, dept: -1, lvl: -1 };
         parts.forEach((p, idx) => {
-          const lp = p.toLowerCase().replace(/[^a-z0-9\s/_-]/g, '').trim();
+          const lp = p.toLowerCase().replace(/[^a-z0-9\s/_-]/g, '').replace(/\s+/g, ' ').trim();
           if (map.regNo === -1 && (lp === 'regno' || lp === 'reg no' || lp === 'reg_no' || lp.includes('reg') || lp.includes('matric') || lp === 'student id' || lp === 'student_id')) {
             map.regNo = idx;
           } else if (map.firstName === -1 && (lp === 'first name' || lp === 'firstname' || lp === 'first_name' || lp === 'other names' || lp === 'othernames')) {
             map.firstName = idx;
           } else if (map.lastName === -1 && (lp === 'last name' || lp === 'lastname' || lp === 'last_name' || lp === 'surname')) {
             map.lastName = idx;
-          } else if (map.name === -1 && (lp === 'fullname' || lp === 'full name' || lp === 'full_name' || lp === 'name' || lp === 'student name' || lp === 'student_name')) {
+          } else if (map.name === -1 && (lp === 'fullname' || lp === 'full name' || lp === 'full_name' || lp === 'name' || lp === 'names' || lp === 'student name' || lp === 'student_name')) {
             map.name = idx;
           } else if (map.dept === -1 && (lp === 'department' || lp === 'dept' || lp === 'programme' || lp === 'program')) {
             map.dept = idx;
@@ -248,8 +267,8 @@ export default function ClassRosterManager({
         dept = headerMap.dept !== -1 ? (parts[headerMap.dept] || '') : '';
         lvl = headerMap.lvl !== -1 ? (parts[headerMap.lvl] || '') : '';
       } else {
-        // Headerless smart detection
-        let activeParts = [...parts];
+        // Headerless smart detection: use non-empty cells so leading/trailing blank columns don't break detection
+        let activeParts = [...nonEmptyParts];
         if (activeParts.length >= 3 && isPureSerial(activeParts[0])) {
           activeParts.shift(); // Remove leading serial number column
         }
@@ -284,12 +303,9 @@ export default function ClassRosterManager({
       name = name.replace(/^\d+[\s.-]+/, '').trim();
       regNo = regNo.trim();
 
-      // Basic validation
-      if (!name) {
-        throw new Error(`Line ${lineNum}: Name cannot be empty.`);
-      }
-      if (!regNo) {
-        throw new Error(`Line ${lineNum}: Registration number cannot be empty.`);
+      // Skip rows where either name or regNo is missing (e.g., stray header/footer rows)
+      if (!name || !regNo) {
+        continue;
       }
 
       const email = regNo;

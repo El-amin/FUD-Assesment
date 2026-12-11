@@ -22,6 +22,7 @@ import {
   Search
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '../supabaseClient';
+import { formatDeadline, toDateTimeLocalValue } from '../utils/deadlineUtils';
 
 // --- MOCK INTERACTIVE DOCUMENT PREVIEW COMPONENT ---
 function DocPreviewInner({ fileName = '', submission, studentName }) {
@@ -671,6 +672,7 @@ export default function AssignmentManager({
   const [dueDate, setDueDate] = useState('');
   const [isGroup, setIsGroup] = useState(false);
   const [errors, setErrors] = useState({});
+  const [isSavingAssignment, setIsSavingAssignment] = useState(false);
 
   // Inline Grading Form State (Updates when activeSubmission is selected)
   const [gradeScore, setGradeScore] = useState('');
@@ -694,7 +696,7 @@ export default function AssignmentManager({
 
   const handleOpenCreateModal = () => {
     setEditingAssignment(null);
-    setCourseId(courses[0]?.id || '');
+    setCourseId(activeCourseId || courses[0]?.id || '');
     setTitle('');
     setDescription('');
     setQuestions('');
@@ -709,15 +711,15 @@ export default function AssignmentManager({
 
   const handleOpenEditModal = (assign) => {
     setEditingAssignment(assign);
-    setCourseId(assign.courseId);
-    setTitle(assign.title);
+    setCourseId(assign.courseId || assign.course_id || activeCourseId || courses[0]?.id || '');
+    setTitle(assign.title || '');
     setDescription(assign.description || '');
     setQuestions(assign.questions || '');
     setAttachmentFile(null);
-    setAttachmentName(assign.attachmentName || '');
-    setMaxScore(assign.maxScore);
-    setDueDate(assign.dueDate);
-    setIsGroup(assign.isGroup);
+    setAttachmentName(assign.attachmentName || assign.attachment_name || '');
+    setMaxScore(assign.maxScore ?? assign.max_score ?? 100);
+    setDueDate(toDateTimeLocalValue(assign.dueDate || assign.due_date));
+    setIsGroup(Boolean(assign.isGroup ?? assign.is_group));
     setErrors({});
     setShowCreateModal(true);
   };
@@ -736,47 +738,72 @@ export default function AssignmentManager({
     setShowCreateModal(false);
   };
 
-  const handleSaveAssignment = (e) => {
+  const handleSaveAssignment = async (e) => {
     e.preventDefault();
 
     // Validate
     const formErrors = {};
     if (!title.trim()) formErrors.title = 'Title is required';
-    if (!dueDate) formErrors.dueDate = 'Due date is required';
-    if (maxScore <= 0) formErrors.maxScore = 'Max score must be positive';
+    if (!dueDate) formErrors.dueDate = 'Due date and time are required';
+    if (!maxScore || parseInt(maxScore, 10) <= 0) formErrors.maxScore = 'Max score must be positive';
 
     if (Object.keys(formErrors).length > 0) {
       setErrors(formErrors);
       return;
     }
 
-    if (editingAssignment) {
-      const updatedAssignment = {
-        ...editingAssignment,
-        courseId,
-        title,
-        description,
-        questions,
-        attachmentName: attachmentFile ? attachmentFile.name : attachmentName,
-        maxScore: parseInt(maxScore),
-        dueDate,
-        isGroup
-      };
-      onUpdateAssignment(updatedAssignment, attachmentFile);
-    } else {
-      const newAssignment = {
-        id: 'assign_' + Date.now().toString(),
-        courseId,
-        title,
-        description,
-        questions,
-        attachmentName: attachmentFile ? attachmentFile.name : '',
-        maxScore: parseInt(maxScore),
-        dueDate,
-        isGroup
-      };
-      onAddAssignment(newAssignment, attachmentFile);
+    const resolvedCourseId = courseId || editingAssignment?.courseId || editingAssignment?.course_id || activeCourseId || courses[0]?.id || '';
+    const resolvedMaxScore = parseInt(maxScore, 10) || 100;
+    const resolvedIsGroup = Boolean(isGroup);
+
+    setIsSavingAssignment(true);
+    let savedOk = true;
+    try {
+      if (editingAssignment) {
+        const updatedAssignment = {
+          ...editingAssignment,
+          courseId: resolvedCourseId,
+          course_id: resolvedCourseId,
+          title: title.trim(),
+          description,
+          questions,
+          attachmentName: attachmentFile ? attachmentFile.name : attachmentName,
+          maxScore: resolvedMaxScore,
+          max_score: resolvedMaxScore,
+          dueDate,
+          due_date: dueDate,
+          isGroup: resolvedIsGroup,
+          is_group: resolvedIsGroup
+        };
+        const res = await onUpdateAssignment(updatedAssignment, attachmentFile);
+        if (res === false) savedOk = false;
+        if (savedOk && viewingAssignmentDetails?.id === updatedAssignment.id) {
+          setViewingAssignmentDetails(updatedAssignment);
+        }
+      } else {
+        const newAssignment = {
+          id: 'assign_' + Date.now().toString(),
+          courseId: resolvedCourseId,
+          course_id: resolvedCourseId,
+          title: title.trim(),
+          description,
+          questions,
+          attachmentName: attachmentFile ? attachmentFile.name : '',
+          maxScore: resolvedMaxScore,
+          max_score: resolvedMaxScore,
+          dueDate,
+          due_date: dueDate,
+          isGroup: resolvedIsGroup,
+          is_group: resolvedIsGroup
+        };
+        const res = await onAddAssignment(newAssignment, attachmentFile);
+        if (res === false) savedOk = false;
+      }
+    } finally {
+      setIsSavingAssignment(false);
     }
+
+    if (!savedOk) return;
 
     // Reset Form
     setTitle('');
@@ -1097,7 +1124,7 @@ Do not include any extra text, explanations, or markdown blocks outside the JSON
                   {assign.description || 'No description provided.'}
                 </p>
                 <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <span>Due Date: <strong>{assign.dueDate || assign.due_date}</strong></span>
+                  <span>Due Date: <strong>{formatDeadline(assign.dueDate || assign.due_date)}</strong></span>
                   <span>Maximum Points: <strong>{assign.maxScore || assign.max_score}</strong></span>
                 </div>
               </div>
@@ -1858,9 +1885,9 @@ Do not include any extra text, explanations, or markdown blocks outside the JSON
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Due Date & Time</label>
+                  <label className="form-label">Due Date &amp; Time</label>
                   <input 
-                    type="date" 
+                    type="datetime-local" 
                     className="form-input" 
                     value={dueDate}
                     onChange={e => setDueDate(e.target.value)}
@@ -1889,11 +1916,11 @@ Do not include any extra text, explanations, or markdown blocks outside the JSON
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '24px' }}>
-                <button type="button" className="btn btn-outline" onClick={handleCloseCreateModal}>
+                <button type="button" className="btn btn-outline" onClick={handleCloseCreateModal} disabled={isSavingAssignment}>
                   Cancel
                 </button>
-                <button type="submit" className="btn btn-primary">
-                  {editingAssignment ? 'Save Changes' : 'Publish Assignment'}
+                <button type="submit" className="btn btn-primary" disabled={isSavingAssignment}>
+                  {isSavingAssignment ? 'Saving...' : (editingAssignment ? 'Save Changes' : 'Publish Assignment')}
                 </button>
               </div>
             </form>
@@ -2006,7 +2033,7 @@ Do not include any extra text, explanations, or markdown blocks outside the JSON
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border)', paddingTop: '14px', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                  <span>Deadline: <strong style={{ color: 'var(--color-warning)' }}>{assign.dueDate || assign.due_date}</strong></span>
+                  <span>Deadline: <strong style={{ color: 'var(--color-warning)' }}>{formatDeadline(assign.dueDate || assign.due_date)}</strong></span>
                   <span>Maximum Points: <strong>{assign.maxScore || assign.max_score}</strong></span>
                 </div>
               </div>

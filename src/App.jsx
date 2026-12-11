@@ -36,6 +36,7 @@ import AnnouncementsForum from './components/AnnouncementsForum';
 import VirtualClassManager from './components/VirtualClassManager';
 import AttendanceManager from './components/AttendanceManager';
 import DiscussionForum from './components/DiscussionForum';
+import { parseAssignmentDeadlineFromDb, serializeAssignmentDeadlineForDb } from './utils/deadlineUtils';
 
 // --- INITIAL SEED DATA FOR OFFLINE FALLBACK ---
 const INITIAL_COURSES = [
@@ -276,17 +277,24 @@ Possible Solutions:
         const { data: assignmentsData, error: assignmentsError } = await supabase.from('assignments').select('*');
         if (assignmentsError) throw assignmentsError;
         if (assignmentsData) {
-          const mapped = assignmentsData.map(a => ({
-            id: a.id,
-            courseId: a.course_id,
-            title: a.title,
-            description: a.description,
-            maxScore: a.max_score,
-            dueDate: a.due_date,
-            isGroup: a.is_group,
-            questions: a.questions || '',
-            attachmentName: a.attachment_name || ''
-          }));
+          const mapped = assignmentsData.map(a => {
+            const { dueDate, cleanDescription } = parseAssignmentDeadlineFromDb(a.due_date, a.description);
+            return {
+              id: a.id,
+              courseId: a.course_id,
+              course_id: a.course_id,
+              title: a.title,
+              description: cleanDescription,
+              maxScore: a.max_score,
+              max_score: a.max_score,
+              dueDate,
+              due_date: dueDate,
+              isGroup: Boolean(a.is_group),
+              is_group: Boolean(a.is_group),
+              questions: a.questions || '',
+              attachmentName: a.attachment_name || ''
+            };
+          });
           setAssignments(mapped);
         }
 
@@ -532,27 +540,62 @@ Possible Solutions:
         }
       }
 
+      const { dbDueDate, dbDescription, normalizedDueDate, cleanDescription } =
+        serializeAssignmentDeadlineForDb(newAssign.dueDate || newAssign.due_date, newAssign.description);
+
       const { error } = await supabase.from('assignments').insert([{
         id: newAssign.id,
-        course_id: newAssign.courseId,
+        course_id: newAssign.courseId || newAssign.course_id,
         title: newAssign.title,
-        description: newAssign.description,
-        max_score: newAssign.maxScore,
-        due_date: newAssign.dueDate,
-        is_group: newAssign.isGroup,
+        description: dbDescription,
+        max_score: parseInt(newAssign.maxScore ?? newAssign.max_score, 10) || 100,
+        due_date: dbDueDate,
+        is_group: Boolean(newAssign.isGroup ?? newAssign.is_group),
         questions: newAssign.questions || null,
         attachment_name: newAssign.attachmentName || null
       }]);
       if (error) {
         alert(formatDbError("Supabase SQL Write Error", error));
-        return;
+        return false;
       }
+
+      const normalizedLocal = {
+        ...newAssign,
+        courseId: newAssign.courseId || newAssign.course_id,
+        course_id: newAssign.courseId || newAssign.course_id,
+        description: cleanDescription,
+        maxScore: parseInt(newAssign.maxScore ?? newAssign.max_score, 10) || 100,
+        max_score: parseInt(newAssign.maxScore ?? newAssign.max_score, 10) || 100,
+        dueDate: normalizedDueDate,
+        due_date: normalizedDueDate,
+        isGroup: Boolean(newAssign.isGroup ?? newAssign.is_group),
+        is_group: Boolean(newAssign.isGroup ?? newAssign.is_group)
+      };
+      setAssignments(prev => [...prev, normalizedLocal]);
+      triggerToast(`Assignment "${newAssign.title}" published successfully!`);
+      return true;
     }
-    setAssignments([...assignments, newAssign]);
+
+    const { normalizedDueDate, cleanDescription } =
+      serializeAssignmentDeadlineForDb(newAssign.dueDate || newAssign.due_date, newAssign.description);
+    setAssignments(prev => [...prev, {
+      ...newAssign,
+      description: cleanDescription,
+      dueDate: normalizedDueDate,
+      due_date: normalizedDueDate
+    }]);
     triggerToast(`Assignment "${newAssign.title}" published successfully!`);
+    return true;
   };
 
   const handleUpdateAssignment = async (updatedAssign, fileObject) => {
+    const { dbDueDate, dbDescription, normalizedDueDate, cleanDescription } =
+      serializeAssignmentDeadlineForDb(updatedAssign.dueDate || updatedAssign.due_date, updatedAssign.description);
+
+    const resolvedCourseId = updatedAssign.courseId || updatedAssign.course_id;
+    const resolvedMaxScore = parseInt(updatedAssign.maxScore ?? updatedAssign.max_score, 10) || 100;
+    const resolvedIsGroup = Boolean(updatedAssign.isGroup ?? updatedAssign.is_group);
+
     if (isSupabaseConfigured) {
       if (fileObject) {
         try {
@@ -563,34 +606,49 @@ Possible Solutions:
             .upload(storagePath, fileObject, { upsert: true });
           if (uploadError) {
             alert(formatDbError("Supabase Storage Upload Error: Your question paper could not be uploaded. Please ensure the file size is under 5MB.", uploadError));
-            return;
+            return false;
           }
         } catch (err) {
           alert("Unexpected Storage Error: " + err.message);
-          return;
+          return false;
         }
       }
 
       const { error } = await supabase
         .from('assignments')
         .update({
-          course_id: updatedAssign.courseId,
+          course_id: resolvedCourseId,
           title: updatedAssign.title,
-          description: updatedAssign.description,
-          max_score: updatedAssign.maxScore,
-          due_date: updatedAssign.dueDate,
-          is_group: updatedAssign.isGroup,
+          description: dbDescription,
+          max_score: resolvedMaxScore,
+          due_date: dbDueDate,
+          is_group: resolvedIsGroup,
           questions: updatedAssign.questions || null,
           attachment_name: updatedAssign.attachmentName || null
         })
         .eq('id', updatedAssign.id);
       if (error) {
         alert(formatDbError("Supabase SQL Update Error", error));
-        return;
+        return false;
       }
     }
-    setAssignments(assignments.map(a => a.id === updatedAssign.id ? updatedAssign : a));
+
+    const normalizedLocal = {
+      ...updatedAssign,
+      courseId: resolvedCourseId,
+      course_id: resolvedCourseId,
+      description: cleanDescription,
+      maxScore: resolvedMaxScore,
+      max_score: resolvedMaxScore,
+      dueDate: normalizedDueDate,
+      due_date: normalizedDueDate,
+      isGroup: resolvedIsGroup,
+      is_group: resolvedIsGroup
+    };
+
+    setAssignments(prev => prev.map(a => a.id === updatedAssign.id ? normalizedLocal : a));
     triggerToast(`Assignment "${updatedAssign.title}" updated successfully!`);
+    return true;
   };
 
   // 3. Submit Quiz (Student)

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { formatDeadline } from '../utils/deadlineUtils';
 import { 
   BookOpen, 
   Award, 
@@ -445,7 +446,7 @@ export default function Dashboard({
                           {item.title}
                         </div>
                         <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                          {item.timeLimit ? `Timer: ${item.timeLimit}m` : `Due: ${item.dueDate}`}
+                          {item.timeLimit ? `Timer: ${item.timeLimit}m` : `Due: ${formatDeadline(item.dueDate || item.due_date)}`}
                         </span>
                       </div>
                       <button 

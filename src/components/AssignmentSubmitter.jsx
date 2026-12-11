@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { FileText, Calendar, Users, CheckCircle, Clock, Upload, ArrowRight, X, AlertTriangle, Eye, Award } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '../supabaseClient';
+import { formatDeadline, isDeadlinePast } from '../utils/deadlineUtils';
 
 export default function AssignmentSubmitter({ 
   assignments, 
@@ -18,15 +19,7 @@ export default function AssignmentSubmitter({
   const [viewingAssignmentDetails, setViewingAssignmentDetails] = useState(null);
   const [isUploading, setIsUploading] = useState(false);
 
-  const isPastDue = (dueDateStr) => {
-    if (!dueDateStr) return false;
-    const today = new Date();
-    const year = today.getFullYear();
-    const month = String(today.getMonth() + 1).padStart(2, '0');
-    const day = String(today.getDate()).padStart(2, '0');
-    const todayStr = `${year}-${month}-${day}`;
-    return todayStr > dueDateStr;
-  };
+  const isPastDue = (dueDateStr) => isDeadlinePast(dueDateStr);
 
   const student = (users || []).find(u => u.id === currentStudentId) || users?.[0] || {};
 
@@ -175,7 +168,7 @@ export default function AssignmentSubmitter({
                   {assign.description || 'Instructions uploaded by the course lecturer.'}
                 </p>
                 <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <span>Deadline: <strong style={{ color: isPastDue(assign.dueDate || assign.due_date) ? 'var(--color-danger)' : 'inherit' }}>{assign.dueDate || assign.due_date}</strong></span>
+                  <span>Deadline: <strong style={{ color: isPastDue(assign.dueDate || assign.due_date) ? 'var(--color-danger)' : 'inherit' }}>{formatDeadline(assign.dueDate || assign.due_date)}</strong></span>
                   <span>Max Points: <strong>{assign.maxScore || assign.max_score}</strong></span>
                   {isPastDue(assign.dueDate || assign.due_date) && (
                     <span style={{ color: 'var(--color-danger)', fontWeight: 'bold', fontSize: '0.75rem', marginTop: '2px' }}>
@@ -593,7 +586,7 @@ export default function AssignmentSubmitter({
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border)', paddingTop: '14px', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                  <span>Deadline: <strong style={{ color: 'var(--color-warning)' }}>{assign.dueDate || assign.due_date}</strong></span>
+                  <span>Deadline: <strong style={{ color: 'var(--color-warning)' }}>{formatDeadline(assign.dueDate || assign.due_date)}</strong></span>
                   <span>Maximum Points: <strong>{assign.maxScore || assign.max_score}</strong></span>
                 </div>
               </div>

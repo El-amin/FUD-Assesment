@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   PlusCircle, MapPin, Activity, Clock, UserCheck, CheckCircle, XCircle, 
   Calendar, ShieldAlert, Trash2, Upload, FileSpreadsheet, Download, AlertCircle, X 
@@ -33,6 +33,7 @@ export default function AttendanceManager({
   const [cumulativeSearchQuery, setCumulativeSearchQuery] = useState('');
 
   // Bulk Paper Attendance CSV Upload States
+  const bulkCsvInputRef = useRef(null);
   const [showBulkUploadPanel, setShowBulkUploadPanel] = useState(false);
   const [bulkCsvFileName, setBulkCsvFileName] = useState('');
   const [bulkPastedText, setBulkPastedText] = useState('');
@@ -380,7 +381,8 @@ export default function AttendanceManager({
       return { student: null, isEnrolledInCourse: false };
     };
 
-    const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    const cleanText = String(text || '').replace(/^\uFEFF/, '');
+    const lines = cleanText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     const nonEmptyLines = lines.map(l => l.trim()).filter(Boolean);
     const usesTabs = nonEmptyLines.length > 0 && nonEmptyLines[0].includes('\t') && !nonEmptyLines[0].includes(',');
 
@@ -522,15 +524,19 @@ export default function AttendanceManager({
   };
 
   const handleBulkFileUpload = (e, sessionId) => {
-    const file = e.target.files[0];
+    const file = e.target.files && e.target.files[0];
     if (!file) return;
     setBulkCsvFileName(file.name);
+    setBulkUploadError('');
     const reader = new FileReader();
     reader.onload = (evt) => {
       parseBulkAttendanceText(evt.target.result, sessionId);
     };
+    reader.onerror = () => {
+      setBulkUploadError('Failed to read the selected CSV file. Please try again.');
+      setBulkParsedRows([]);
+    };
     reader.readAsText(file);
-    e.target.value = '';
   };
 
   const handleCommitBulkAttendance = async (sessionId) => {
@@ -1058,32 +1064,37 @@ export default function AttendanceManager({
 
                                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
                                   {/* CSV File Upload */}
-                                  <div style={{
-                                    border: '2px dashed var(--border)',
-                                    borderRadius: 'var(--radius-sm)',
-                                    padding: '18px 14px',
-                                    textAlign: 'center',
-                                    backgroundColor: 'var(--bg-app)',
-                                    position: 'relative',
-                                    cursor: 'pointer',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    gap: '6px'
-                                  }}>
+                                  <div
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={() => bulkCsvInputRef.current?.click()}
+                                    onKeyDown={e => {
+                                      if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        bulkCsvInputRef.current?.click();
+                                      }
+                                    }}
+                                    style={{
+                                      border: '2px dashed var(--border)',
+                                      borderRadius: 'var(--radius-sm)',
+                                      padding: '18px 14px',
+                                      textAlign: 'center',
+                                      backgroundColor: 'var(--bg-app)',
+                                      cursor: 'pointer',
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      gap: '6px'
+                                    }}
+                                  >
                                     <input
+                                      ref={bulkCsvInputRef}
                                       type="file"
-                                      accept=".csv,.txt"
+                                      accept=".csv,.txt,text/csv,application/vnd.ms-excel,text/plain"
+                                      onClick={e => { e.target.value = ''; }}
                                       onChange={e => handleBulkFileUpload(e, activeSessionIdForLogs)}
-                                      style={{
-                                        position: 'absolute',
-                                        inset: 0,
-                                        width: '100%',
-                                        height: '100%',
-                                        opacity: 0,
-                                        cursor: 'pointer'
-                                      }}
+                                      style={{ display: 'none' }}
                                     />
                                     <Upload size={22} style={{ color: 'var(--primary)', opacity: 0.8 }} />
                                     <span style={{ fontSize: '0.8rem', fontWeight: '700', color: 'var(--text-title)' }}>
@@ -1092,6 +1103,18 @@ export default function AttendanceManager({
                                     <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
                                       Accepts Reg No, Name, or both (with or without S/N)
                                     </span>
+                                    <button
+                                      type="button"
+                                      className="btn btn-primary btn-sm"
+                                      onClick={e => {
+                                        e.stopPropagation();
+                                        bulkCsvInputRef.current?.click();
+                                      }}
+                                      style={{ marginTop: '4px', fontSize: '0.74rem' }}
+                                    >
+                                      <Upload size={13} />
+                                      {bulkCsvFileName ? 'Choose Another CSV File' : 'Choose CSV File'}
+                                    </button>
                                   </div>
 
                                   {/* Quick Copy/Paste */}

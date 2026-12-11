@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Upload, 
   FileSpreadsheet, 
@@ -27,6 +27,7 @@ export default function ClassRosterManager({
   onUpdateStudent,
   onDropStudents
 }) {
+  const csvInputRef = useRef(null);
   const [csvFile, setCsvFile] = useState(null);
   const [pastedText, setPastedText] = useState('');
   const [parsedStudents, setParsedStudents] = useState([]);
@@ -135,7 +136,8 @@ export default function ClassRosterManager({
 
   // CSV/Text Row Parser - Header-aware & handles variable column ordering & serial numbers
   const parseRows = (text) => {
-    const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    const cleanText = String(text || '').replace(/^\uFEFF/, '');
+    const lines = cleanText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     const result = [];
     let lineNum = 0;
 
@@ -356,7 +358,7 @@ export default function ClassRosterManager({
   const handleFileUpload = (e) => {
     setErrorMsg('');
     setSuccessMsg('');
-    const file = e.target.files[0];
+    const file = e.target.files && e.target.files[0];
     if (!file) return;
 
     setCsvFile(file);
@@ -373,9 +375,12 @@ export default function ClassRosterManager({
         setCsvFile(null);
       }
     };
+    reader.onerror = () => {
+      setErrorMsg('Failed to read the selected CSV file. Please try again.');
+      setParsedStudents([]);
+      setCsvFile(null);
+    };
     reader.readAsText(file);
-    // Reset file input so re-uploading the same filename triggers onChange
-    e.target.value = '';
   };
 
   // Paste Text Parser
@@ -663,36 +668,56 @@ export default function ClassRosterManager({
             </p>
             
             {/* Custom File Upload Area */}
-            <div style={{
-              border: '2px dashed var(--border)',
-              borderRadius: 'var(--radius-md)',
-              padding: '30px 20px',
-              textAlign: 'center',
-              backgroundColor: 'var(--bg-app)',
-              cursor: 'pointer',
-              position: 'relative'
-            }}>
-              <input 
-                type="file" 
-                accept=".csv,.txt"
-                onChange={handleFileUpload}
-                style={{
-                  position: 'absolute',
-                  top: 0,
-                  left: 0,
-                  width: '100%',
-                  height: '100%',
-                  opacity: 0,
-                  cursor: 'pointer'
-                }}
-              />
-              <FileSpreadsheet size={32} style={{ color: 'var(--primary)', opacity: 0.7, marginBottom: '10px' }} />
+            <input 
+              ref={csvInputRef}
+              type="file" 
+              accept=".csv,.txt,text/csv,application/vnd.ms-excel,text/plain"
+              onClick={e => { e.target.value = ''; }}
+              onChange={handleFileUpload}
+              style={{ display: 'none' }}
+            />
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => csvInputRef.current?.click()}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  csvInputRef.current?.click();
+                }
+              }}
+              style={{
+                border: '2px dashed var(--border)',
+                borderRadius: 'var(--radius-md)',
+                padding: '26px 20px',
+                textAlign: 'center',
+                backgroundColor: 'var(--bg-app)',
+                cursor: 'pointer',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: '8px'
+              }}
+            >
+              <FileSpreadsheet size={32} style={{ color: 'var(--primary)', opacity: 0.7 }} />
               <span style={{ display: 'block', fontSize: '0.85rem', fontWeight: 'bold', color: 'var(--text-title)' }}>
                 {csvFile ? csvFile.name : 'Select Class Roster CSV File'}
               </span>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px', display: 'block' }}>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block' }}>
                 Supports .csv files (with or without S/N column)
               </span>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={e => {
+                  e.stopPropagation();
+                  csvInputRef.current?.click();
+                }}
+                style={{ marginTop: '6px' }}
+              >
+                <Upload size={14} />
+                {csvFile ? 'Choose Another CSV File' : 'Choose CSV File'}
+              </button>
             </div>
           </div>
 

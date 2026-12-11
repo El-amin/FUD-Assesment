@@ -649,7 +649,9 @@ export default function AssignmentManager({
   submissions, 
   users, 
   onAddAssignment, 
+  onUpdateAssignment,
   onGradeSubmission,
+  activeCourseId = '',
   enrollments = []
 }) {
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -661,7 +663,7 @@ export default function AssignmentManager({
   const [activeSubmission, setActiveSubmission] = useState(null);
 
   // Form State
-  const [courseId, setCourseId] = useState(courses[0]?.id || '');
+  const [courseId, setCourseId] = useState(activeCourseId || courses[0]?.id || '');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [questions, setQuestions] = useState('');
@@ -670,6 +672,7 @@ export default function AssignmentManager({
   const [viewingAssignmentDetails, setViewingAssignmentDetails] = useState(null);
   const [maxScore, setMaxScore] = useState(100);
   const [dueDate, setDueDate] = useState('');
+  const [dueTime, setDueTime] = useState('23:59');
   const [isGroup, setIsGroup] = useState(false);
   const [errors, setErrors] = useState({});
   const [isSavingAssignment, setIsSavingAssignment] = useState(false);
@@ -704,12 +707,16 @@ export default function AssignmentManager({
     setAttachmentName('');
     setMaxScore(100);
     setDueDate('');
+    setDueTime('23:59');
     setIsGroup(false);
     setErrors({});
     setShowCreateModal(true);
   };
 
   const handleOpenEditModal = (assign) => {
+    const dtLocal = toDateTimeLocalValue(assign.dueDate || assign.due_date);
+    const [dPart, tPart] = dtLocal ? dtLocal.split('T') : ['', '23:59'];
+
     setEditingAssignment(assign);
     setCourseId(assign.courseId || assign.course_id || activeCourseId || courses[0]?.id || '');
     setTitle(assign.title || '');
@@ -718,7 +725,8 @@ export default function AssignmentManager({
     setAttachmentFile(null);
     setAttachmentName(assign.attachmentName || assign.attachment_name || '');
     setMaxScore(assign.maxScore ?? assign.max_score ?? 100);
-    setDueDate(toDateTimeLocalValue(assign.dueDate || assign.due_date));
+    setDueDate(dPart || '');
+    setDueTime((tPart || '23:59').slice(0, 5));
     setIsGroup(Boolean(assign.isGroup ?? assign.is_group));
     setErrors({});
     setShowCreateModal(true);
@@ -732,6 +740,7 @@ export default function AssignmentManager({
     setAttachmentName('');
     setMaxScore(100);
     setDueDate('');
+    setDueTime('23:59');
     setIsGroup(false);
     setEditingAssignment(null);
     setErrors({});
@@ -744,7 +753,7 @@ export default function AssignmentManager({
     // Validate
     const formErrors = {};
     if (!title.trim()) formErrors.title = 'Title is required';
-    if (!dueDate) formErrors.dueDate = 'Due date and time are required';
+    if (!dueDate) formErrors.dueDate = 'Due date is required';
     if (!maxScore || parseInt(maxScore, 10) <= 0) formErrors.maxScore = 'Max score must be positive';
 
     if (Object.keys(formErrors).length > 0) {
@@ -752,6 +761,7 @@ export default function AssignmentManager({
       return;
     }
 
+    const combinedDeadline = `${dueDate}T${(dueTime || '23:59').slice(0, 5)}`;
     const resolvedCourseId = courseId || editingAssignment?.courseId || editingAssignment?.course_id || activeCourseId || courses[0]?.id || '';
     const resolvedMaxScore = parseInt(maxScore, 10) || 100;
     const resolvedIsGroup = Boolean(isGroup);
@@ -770,8 +780,8 @@ export default function AssignmentManager({
           attachmentName: attachmentFile ? attachmentFile.name : attachmentName,
           maxScore: resolvedMaxScore,
           max_score: resolvedMaxScore,
-          dueDate,
-          due_date: dueDate,
+          dueDate: combinedDeadline,
+          due_date: combinedDeadline,
           isGroup: resolvedIsGroup,
           is_group: resolvedIsGroup
         };
@@ -791,14 +801,17 @@ export default function AssignmentManager({
           attachmentName: attachmentFile ? attachmentFile.name : '',
           maxScore: resolvedMaxScore,
           max_score: resolvedMaxScore,
-          dueDate,
-          due_date: dueDate,
+          dueDate: combinedDeadline,
+          due_date: combinedDeadline,
           isGroup: resolvedIsGroup,
           is_group: resolvedIsGroup
         };
         const res = await onAddAssignment(newAssignment, attachmentFile);
         if (res === false) savedOk = false;
       }
+    } catch (err) {
+      alert('Failed to save assignment: ' + (err?.message || err));
+      savedOk = false;
     } finally {
       setIsSavingAssignment(false);
     }
@@ -813,6 +826,7 @@ export default function AssignmentManager({
     setAttachmentName('');
     setMaxScore(100);
     setDueDate('');
+    setDueTime('23:59');
     setIsGroup(false);
     setEditingAssignment(null);
     setErrors({});
@@ -1790,7 +1804,7 @@ Do not include any extra text, explanations, or markdown blocks outside the JSON
               </button>
             </div>
 
-            <form onSubmit={handleSaveAssignment}>
+            <form onSubmit={handleSaveAssignment} noValidate>
               <div className="form-group">
                 <label className="form-label">Course Association</label>
                 <select className="form-select" value={courseId} onChange={e => setCourseId(e.target.value)}>
@@ -1886,12 +1900,22 @@ Do not include any extra text, explanations, or markdown blocks outside the JSON
 
                 <div className="form-group">
                   <label className="form-label">Due Date &amp; Time</label>
-                  <input 
-                    type="datetime-local" 
-                    className="form-input" 
-                    value={dueDate}
-                    onChange={e => setDueDate(e.target.value)}
-                  />
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <input 
+                      type="date" 
+                      className="form-input" 
+                      value={dueDate}
+                      onChange={e => setDueDate(e.target.value)}
+                      style={{ flex: 1.3 }}
+                    />
+                    <input 
+                      type="time" 
+                      className="form-input" 
+                      value={dueTime}
+                      onChange={e => setDueTime(e.target.value)}
+                      style={{ flex: 0.9 }}
+                    />
+                  </div>
                   {errors.dueDate && <span style={{ color: 'var(--color-danger)', fontSize: '0.8rem' }}>{errors.dueDate}</span>}
                 </div>
               </div>
